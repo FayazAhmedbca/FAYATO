@@ -1,0 +1,293 @@
+<?php
+session_start();
+$conn = new mysqli("localhost", "root", "", "zomato_gold");
+
+// --- DATABASE CHECK & SETUP ---
+$conn->query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS order_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP");
+$conn->query("CREATE TABLE IF NOT EXISTS products (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(255), price DECIMAL(10,2), image_url TEXT)");
+// Table for Payment Settings
+$conn->query("CREATE TABLE IF NOT EXISTS settings (s_key VARCHAR(50) PRIMARY KEY, s_value TEXT)");
+
+$page = $_GET['page'] ?? 'home';
+$msg = ""; $msg_type = "success";
+
+$ADMIN_USERNAME = "FAYAZADMIN";
+$ADMIN_PASSWORD = "FAYAZADMIN4050";
+
+// Fetch UPI Config
+$upi_res = $conn->query("SELECT s_value FROM settings WHERE s_key='upi_id'");
+$admin_upi = ($upi_res->num_rows > 0) ? $upi_res->fetch_assoc()['s_value'] : "fayaz@upi";
+
+// --- ADMIN: UPDATE SETTINGS ---
+if (isset($_POST['update_settings']) && ($_SESSION['role'] ?? '') == 'admin') {
+    $new_upi = mysqli_real_escape_string($conn, $_POST['upi_id']);
+    $conn->query("INSERT INTO settings (s_key, s_value) VALUES ('upi_id', '$new_upi') ON DUPLICATE KEY UPDATE s_value='$new_upi'");
+    $msg = "Payment Settings Updated!";
+}
+
+// --- ADMIN: ADD PRODUCT LOGIC ---
+if (isset($_POST['add_product']) && ($_SESSION['role'] ?? '') == 'admin') {
+    $p_name = mysqli_real_escape_string($conn, $_POST['p_name']);
+    $p_price = $_POST['p_price'];
+    $p_img = mysqli_real_escape_string($conn, $_POST['p_img']);
+    $conn->query("INSERT INTO products (name, price, image_url) VALUES ('$p_name', '$p_price', '$p_img')");
+    $msg = "New Product Added!";
+}
+
+// --- ADMIN: UPDATE ORDER STATUS ---
+if (isset($_POST['update_status']) && ($_SESSION['role'] ?? '') == 'admin') {
+    $oid = $_POST['order_id'];
+    $new_status = $_POST['new_status'];
+    $conn->query("UPDATE orders SET status='$new_status' WHERE id=$oid");
+    $msg = "Order #$oid Updated!";
+}
+
+// --- USER: PLACE ORDER ---
+if (isset($_POST['place_order'])) {
+    if(($_SESSION['role'] ?? '') == 'admin') {
+        $msg = "Admins cannot place orders!"; $msg_type = "danger";
+    } else {
+        $cust = $_SESSION['user']; $item = $_POST['order_item']; $amt = $_POST['order_amt'];
+        $conn->query("INSERT INTO orders (customer_name, item_name, total_amount, status) VALUES ('$cust', '$item', '$amt', 'Pending')");
+        $msg = "Order Placed! Please wait for confirmation.";
+    }
+}
+
+// --- LOGIN LOGIC ---
+if (isset($_POST['login_btn'])) {
+    $u = mysqli_real_escape_string($conn, $_POST['user']);
+    $p = $_POST['pass'];
+    if ($u === $ADMIN_USERNAME && $p === $ADMIN_PASSWORD) {
+        $_SESSION['user'] = "Admin Fayaz"; $_SESSION['role'] = 'admin';
+    } else {
+        $res = $conn->query("SELECT * FROM users WHERE email='$u' OR username='$u'");
+        if($res && $ud = $res->fetch_assoc()){
+            if (password_verify($p, $ud['password'])) {
+                $_SESSION['user'] = $ud['username']; $_SESSION['role'] = 'user';
+            } else { $msg = "Invalid Credentials!"; $msg_type = "danger"; }
+        } else { $msg = "User not found!"; $msg_type = "danger"; }
+    }
+}
+
+if (isset($_GET['logout'])) { session_destroy(); header("Location: index.php"); exit(); }
+?>
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FAYATO | Premium Dining</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css">
+    <style>
+        :root { --primary: #800000; --accent: #D4AF37; }
+        body { background-color: #fdf8f9; font-family: 'Segoe UI', sans-serif; }
+        
+        .brand-logo { 
+            background: var(--primary); color: var(--accent); 
+            width: 45px; height: 45px; display: inline-flex; 
+            align-items: center; justify-content: center; 
+            border-radius: 12px; font-weight: bold; font-size: 24px;
+            margin-right: 10px; border: 2px solid var(--accent);
+        }
+
+        .navbar { background: white !important; border-bottom: 3px solid var(--accent); padding: 15px 0; }
+        .btn-bridal { background: var(--primary); color: white; border-radius: 8px; border: 1px solid var(--accent); }
+        .btn-bridal:hover { background: var(--accent); color: var(--primary); }
+        
+        .admin-sidebar { background: #1a1a1a; color: white; min-height: 100vh; padding: 30px 20px; }
+        .admin-sidebar a { color: #ccc; text-decoration: none; display: block; padding: 12px; margin-bottom: 5px; border-radius: 8px; }
+        .admin-sidebar a:hover, .admin-sidebar a.active { background: var(--primary); color: white; }
+        
+        .qr-box { background: #fff; padding: 20px; border-radius: 15px; border: 2px dashed var(--accent); display: inline-block; }
+    </style>
+</head>
+<body>
+
+<nav class="navbar navbar-expand-lg sticky-top shadow-sm">
+    <div class="container">
+        <a class="navbar-brand fs-3 fw-bold d-flex align-items-center" href="?page=home">
+            <div class="brand-logo">F</div>
+            <span style="color:var(--primary)">FAYA</span><span style="color:var(--accent)">TO</span>
+        </a>
+        <div class="d-flex align-items-center ms-auto">
+            <?php if(isset($_SESSION['user'])): ?>
+                <?php if(($_SESSION['role'] ?? '') == 'admin'): ?>
+                    <a href="?page=admin_dashboard" class="btn btn-dark btn-sm me-2">Admin Panel</a>
+                <?php endif; ?>
+                <span class="me-3 fw-bold small"><?= $_SESSION['user'] ?></span>
+                <a href="?logout=1" class="btn btn-sm btn-outline-danger">Logout</a>
+            <?php else: ?>
+                <button class="btn btn-bridal btn-sm px-4" data-bs-toggle="modal" data-bs-target="#loginModal">Login</button>
+            <?php endif; ?>
+        </div>
+    </div>
+</nav>
+
+<div class="container mt-3">
+    <?php if($msg) echo "<div class='alert alert-$msg_type shadow-sm'>$msg</div>"; ?>
+</div>
+
+<?php if($page == 'home'): ?>
+    <div class="container my-5">
+        <h2 class="fw-bold mb-4">Signature Menu</h2>
+        <div class="row g-4">
+            <?php $res = $conn->query("SELECT * FROM products");
+            while($f = $res->fetch_assoc()): ?>
+            <div class="col-md-3">
+                <div class="card h-100 border-0 shadow-sm rounded-4 overflow-hidden">
+                    <img src="<?= $f['image_url'] ?>" style="height:180px; object-fit:cover;">
+                    <div class="card-body text-center">
+                        <h5 class="fw-bold"><?= $f['name'] ?></h5>
+                        <h4 class="text-danger">₹<?= $f['price'] ?></h4>
+                        <button class="btn btn-bridal w-100 mt-2" onclick="initiateOrder('<?= $f['name'] ?>', <?= $f['price'] ?>, '<?= $admin_upi ?>')">Order Now</button>
+                    </div>
+                </div>
+            </div>
+            <?php endwhile; ?>
+        </div>
+    </div>
+
+<?php elseif(strpos($page, 'admin_') !== false && ($_SESSION['role'] ?? '') == 'admin'): ?>
+    <div class="container-fluid">
+        <div class="row">
+            <div class="col-md-2 admin-sidebar">
+                <h6 class="text-muted small fw-bold mb-3">DASHBOARD</h6>
+                <a href="?page=admin_dashboard" class="<?= $page=='admin_dashboard'?'active':'' ?>">Live Orders</a>
+                <a href="?page=admin_products" class="<?= $page=='admin_products'?'active':'' ?>">Menu Manager</a>
+                <a href="?page=admin_reports" class="<?= $page=='admin_reports'?'active':'' ?>">Sales Report</a>
+                <a href="?page=admin_settings" class="<?= $page=='admin_settings'?'active':'' ?>">Payment Settings</a>
+            </div>
+            <div class="col-md-10 p-4">
+                
+                <?php if($page == 'admin_dashboard'): ?>
+                    <h3 class="fw-bold mb-4">Live Orders</h3>
+                    <table class="table bg-white shadow-sm rounded-3">
+                        <thead><tr><th>ID</th><th>Customer</th><th>Item</th><th>Status</th><th>Action</th></tr></thead>
+                        <tbody>
+                            <?php $res = $conn->query("SELECT * FROM orders ORDER BY id DESC");
+                            while($o = $res->fetch_assoc()): ?>
+                            <tr>
+                                <td>#<?= $o['id'] ?></td>
+                                <td><?= $o['customer_name'] ?></td>
+                                <td><?= $o['item_name'] ?> (₹<?= $o['total_amount'] ?>)</td>
+                                <td><span class="badge bg-warning text-dark"><?= $o['status'] ?></span></td>
+                                <td>
+                                    <form method="POST" class="d-flex gap-1">
+                                        <input type="hidden" name="order_id" value="<?= $o['id'] ?>">
+                                        <select name="new_status" class="form-select form-select-sm w-auto">
+                                            <option value="Preparing">Preparing</option>
+                                            <option value="Completed">Completed</option>
+                                        </select>
+                                        <button name="update_status" class="btn btn-sm btn-dark">Update</button>
+                                    </form>
+                                </td>
+                            </tr>
+                            <?php endwhile; ?>
+                        </tbody>
+                    </table>
+
+                <?php elseif($page == 'admin_settings'): ?>
+                    <h3 class="fw-bold mb-4">Payment Configuration</h3>
+                    <div class="card p-4 border-0 shadow-sm rounded-4 w-50">
+                        <form method="POST">
+                            <div class="mb-3">
+                                <label class="form-label fw-bold">Business UPI ID (For QR Generation)</label>
+                                <input type="text" name="upi_id" class="form-control" value="<?= $admin_upi ?>" placeholder="e.g. fayaz@okaxis" required>
+                                <div class="form-text">All user payments will be directed to this UPI ID via QR.</div>
+                            </div>
+                            <button name="update_settings" class="btn btn-bridal px-4">Save Configuration</button>
+                        </form>
+                    </div>
+
+                <?php elseif($page == 'admin_products'): ?>
+                    <div class="row">
+                        <div class="col-md-4">
+                            <h4 class="fw-bold mb-3">Add Product</h4>
+                            <form method="POST" class="bg-white p-4 rounded-4 shadow-sm">
+                                <input type="text" name="p_name" class="form-control mb-3" placeholder="Dish Name" required>
+                                <input type="number" name="p_price" class="form-control mb-3" placeholder="Price (₹)" required>
+                                <input type="text" name="p_img" class="form-control mb-3" placeholder="Image URL" required>
+                                <button name="add_product" class="btn btn-bridal w-100">Save Product</button>
+                            </form>
+                        </div>
+                        <div class="col-md-8">
+                            <h4 class="fw-bold mb-3">Menu Preview</h4>
+                            <div class="bg-white rounded-4 p-3 shadow-sm">
+                                <table class="table">
+                                    <thead><tr><th>Image</th><th>Name</th><th>Price</th></tr></thead>
+                                    <tbody>
+                                        <?php $res = $conn->query("SELECT * FROM products");
+                                        while($f = $res->fetch_assoc()): ?>
+                                        <tr>
+                                            <td><img src="<?= $f['image_url'] ?>" width="40" height="40" class="rounded"></td>
+                                            <td><?= $f['name'] ?></td>
+                                            <td>₹<?= $f['price'] ?></td>
+                                        </tr>
+                                        <?php endwhile; ?>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                <?php endif; ?>
+            </div>
+        </div>
+    </div>
+<?php endif; ?>
+
+<div class="modal fade" id="payModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content text-center p-4 rounded-4 border-0 shadow">
+            <h4 class="fw-bold mb-1">UPI Payment</h4>
+            <p class="text-muted small mb-3">Scan the QR code below using any UPI App</p>
+            <div class="qr-box mb-3">
+                <img src="" id="qr_img" width="200" height="200">
+            </div>
+            <h4 class="fw-bold">Pay: ₹<span id="display_amt"></span></h4>
+            <p class="small text-muted mb-4">Merchant: FAYATO Premium Dining</p>
+            <form method="POST">
+                <input type="hidden" name="order_item" id="h_item">
+                <input type="hidden" name="order_amt" id="h_amt">
+                <button name="place_order" class="btn btn-bridal w-100 py-3 fw-bold">I HAVE PAID SUCCESSFULLY</button>
+            </form>
+        </div>
+    </div>
+</div>
+
+<div class="modal fade" id="loginModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered modal-sm">
+        <div class="modal-content p-4 rounded-4 border-0 shadow">
+            <h4 class="fw-bold text-center mb-4">Login</h4>
+            <form method="POST">
+                <input type="text" name="user" class="form-control mb-3" placeholder="Username" required>
+                <input type="password" name="pass" class="form-control mb-4" placeholder="Password" required>
+                <button name="login_btn" class="btn btn-bridal w-100">Sign In</button>
+            </form>
+        </div>
+    </div>
+</div>
+
+<script>
+    function initiateOrder(name, price, upi) {
+        <?php if(!isset($_SESSION['user'])): ?>
+            new bootstrap.Modal(document.getElementById('loginModal')).show(); return;
+        <?php endif; ?>
+        
+        document.getElementById('display_amt').innerText = price;
+        document.getElementById('h_amt').value = price;
+        document.getElementById('h_item').value = name;
+        
+        // Generate UPI QR Link
+        // pa = VPA, pn = Name, am = Amount, cu = Currency, tn = Note
+        let upiLink = `upi://pay?pa=${upi}&pn=FAYATO&am=${price}&cu=INR&tn=Order_${name}`;
+        let qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(upiLink)}`;
+        
+        document.getElementById('qr_img').src = qrUrl;
+        new bootstrap.Modal(document.getElementById('payModal')).show();
+    }
+</script>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
